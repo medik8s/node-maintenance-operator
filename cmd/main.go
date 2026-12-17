@@ -29,8 +29,6 @@ import (
 	"github.com/medik8s/common/pkg/lease"
 	"go.uber.org/zap/zapcore"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -47,10 +45,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	configv1 "github.com/openshift/api/config/v1"
-	openshifttls "github.com/openshift/controller-runtime-common/pkg/tls"
 
 	nodemaintenancev1beta1 "github.com/medik8s/node-maintenance-operator/v5/api/v1beta1"
 	"github.com/medik8s/node-maintenance-operator/v5/internal/controller"
+	"github.com/medik8s/node-maintenance-operator/v5/internal/tlspolicy"
 	webhookv1beta1 "github.com/medik8s/node-maintenance-operator/v5/internal/webhook/v1beta1"
 	"github.com/medik8s/node-maintenance-operator/v5/pkg/utils"
 	"github.com/medik8s/node-maintenance-operator/v5/version"
@@ -119,28 +117,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Named isOpenShiftTLS to avoid shadowing the isOpenShift variable used for webhook setup below
-	isOpenShiftTLS := true
 	fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer fetchCancel()
-	tlsProfile, err := openshifttls.FetchAPIServerTLSProfile(fetchCtx, setupClient)
+	policy, err := tlspolicy.Load(fetchCtx, setupClient)
+	fetchCancel()
 	if err != nil {
-		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-			setupLog.Info("Not on OpenShift, using default TLS settings")
-			isOpenShiftTLS = false
-		} else {
-			setupLog.Error(err, "failed to fetch TLS profile")
-			os.Exit(1)
-		}
+		setupLog.Error(err, "unable to load TLS policy")
+		os.Exit(1)
 	}
-
-	if isOpenShiftTLS {
-		tlsConfig, unsupported := openshifttls.NewTLSConfigFromProfile(tlsProfile)
-		if len(unsupported) > 0 {
-			setupLog.Info("Unsupported TLS ciphers ignored", "ciphers", unsupported)
-		}
-		tlsOpts = append(tlsOpts, tlsConfig)
-		webhookOpts.TLSOpts = append(webhookOpts.TLSOpts, tlsConfig)
+	if policy != nil {
+		tlsOpts = append(tlsOpts, policy.Configure)
+		webhookOpts.TLSOpts = append(webhookOpts.TLSOpts, policy.Configure)
 	}
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -194,20 +180,11 @@ func main() {
 	}
 	//+kubebuilder:scaffold:builder
 
-	ctx, cancel := context.WithCancel(ctrl.SetupSignalHandler())
-	defer cancel()
+	ctx := ctrl.SetupSignalHandler()
 
-	if isOpenShiftTLS {
-		watcher := &openshifttls.SecurityProfileWatcher{
-			Client:                mgr.GetClient(),
-			InitialTLSProfileSpec: tlsProfile,
-			OnProfileChange: func(_ context.Context, _, _ configv1.TLSProfileSpec) {
-				setupLog.Info("TLS profile changed, restarting")
-				cancel()
-			},
-		}
-		if err := watcher.SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to set up TLS profile watcher")
+	if policy != nil {
+		if err := policy.Watch(mgr); err != nil {
+			setupLog.Error(err, "unable to watch TLS policy")
 			os.Exit(1)
 		}
 	}
