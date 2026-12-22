@@ -34,10 +34,8 @@ IMAGE_REGISTRY ?= quay.io/medik8s
 export IMAGE_REGISTRY
 
 # When no version is set, use latest as image tags
-DEFAULT_VERSION := 5.6.3
+DEFAULT_VERSION := 0.20.3
 ifeq ($(origin VERSION), undefined)
-IMAGE_TAG = latest
-else ifeq ($(VERSION), $(DEFAULT_VERSION))
 IMAGE_TAG = latest
 else
 IMAGE_TAG = v$(VERSION)
@@ -55,9 +53,12 @@ export DEFAULT_CHANNEL
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
 CI_VERSION := 9.9.9-dummy
-VERSION ?= $(DEFAULT_VERSION)
-PREVIOUS_VERSION ?= $(DEFAULT_VERSION)
+PREVIOUS_VERSION ?= 0.20.1
+ifeq ($(origin VERSION), undefined)
+VERSION = $(DEFAULT_VERSION)
+else
 export VERSION
+endif
 
 # CHANNELS define the bundle channels used in the bundle.
 # Add a new line here if you would like to change its default config. (E.g CHANNELS = "candidate,fast,stable")
@@ -96,6 +97,11 @@ BUNDLE_IMG ?= $(IMAGE_TAG_BASE)-bundle:$(IMAGE_TAG)
 CATALOG_IMG ?= $(IMAGE_TAG_BASE)-catalog:$(IMAGE_TAG)
 
 # Image URL to use all building/pushing image targets
+ifeq ($(origin IMG), undefined)
+BUNDLE_OPERATOR_IMG = $(IMAGE_TAG_BASE):v$(VERSION)
+else
+BUNDLE_OPERATOR_IMG = $(IMG)
+endif
 IMG ?= $(IMAGE_TAG_BASE):$(IMAGE_TAG)
 
 # BUNDLE_GEN_FLAGS are the flags passed to the operator-sdk generate bundle command
@@ -208,25 +214,19 @@ export CSV ?= "./bundle/manifests/$(OPERATOR_NAME).clusterserviceversion.yaml"
 .PHONY: bundle-update
 bundle-update: ## Update CSV fields and validate the bundle directory
 	sed -r -i "s|containerImage: .*|containerImage: $(IMG)|;" ${CSV}
+	sed -r -i "s|^([[:space:]]+image:).*|\1 $(IMG)|;" ${CSV}
 	sed -r -i "s|createdAt: .*|createdAt: `date '+%Y-%m-%d %T'`|;" ${CSV}
 	sed -r -i "s|base64data:.*|base64data: ${ICON_BASE64}|;" ${CSV}
 	$(MAKE) bundle-validate
 
 .PHONY: add-replaces-field
-add-replaces-field: ## Add replaces field to the CSV
-	# add replaces field when building versioned bundle
-	@if [ $(VERSION) != $(DEFAULT_VERSION) ]; then \
-		if [ $(PREVIOUS_VERSION) == $(DEFAULT_VERSION) ]; then \
-			echo "Error: PREVIOUS_VERSION must be set for versioned builds"; \
-			exit 1; \
-		elif [ $(shell ./hack/semver_cmp.sh $(VERSION) $(PREVIOUS_VERSION)) != 1 ]; then \
-			echo "Error: VERSION ($(VERSION)) must be greater than PREVIOUS_VERSION ($(PREVIOUS_VERSION))"; \
-			exit 1; \
-		else \
-		  	# preferring sed here, in order to have "replaces" near "version" \
-			sed -r -i "/  version: $(VERSION)/ a\  replaces: $(OPERATOR_NAME).v$(PREVIOUS_VERSION)" ${CSV}; \
-		fi \
+add-replaces-field: ## Set the upstream upgrade predecessor in the CSV
+	@if [ "$$(./hack/semver_cmp.sh $(VERSION) $(PREVIOUS_VERSION))" != 1 ]; then \
+		echo "Error: VERSION ($(VERSION)) must be greater than PREVIOUS_VERSION ($(PREVIOUS_VERSION))"; exit 1; \
 	fi
+	sed -i -e 's|^  replaces: .*|  replaces: $(OPERATOR_NAME).v$(PREVIOUS_VERSION)|' ${CSV}
+	sed -i -e "s|^    olm.skipRange: .*|    olm.skipRange: '>=0.12.0 <$(VERSION)'|" ${CSV}
+	sed -i -e 's|^    containerImage: .*|    containerImage: $(BUNDLE_OPERATOR_IMG)|' ${CSV}
 
 .PHONY: bundle-reset-date
 bundle-reset-date: ## Reset bundle's createdAt
@@ -377,13 +377,21 @@ endef
 .PHONY: bundle
 bundle: manifests operator-sdk kustomize ## Generate bundle manifests and metadata, then validate generated files.
 	$(OPERATOR_SDK) generate kustomize manifests -q
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/manager && $(KUSTOMIZE) edit set image controller=$(BUNDLE_OPERATOR_IMG)
 	$(KUSTOMIZE) build config/manifests | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
+	$(MAKE) add-replaces-field
 	$(MAKE) bundle-reset-date bundle-validate
+
+.PHONY: bundle-reset verify-bundle
+bundle-reset: bundle
+
+verify-bundle: bundle-reset
+	git diff --exit-code -- bundle config/manager/kustomization.yaml config/manifests/bases/node-maintenance-operator.clusterserviceversion.yaml
 
 .PHONY: bundle-k8s
 bundle-k8s: bundle # Generate bundle manifests and metadata for Kubernetes, then validate generated files.
 	$(KUSTOMIZE) build config/manifests-k8s | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
+	$(MAKE) add-replaces-field
 	$(MAKE) bundle-validate
 
 .PHONY: bundle-validate
