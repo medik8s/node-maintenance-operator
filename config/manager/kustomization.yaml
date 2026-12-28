@@ -8,4 +8,4 @@ kind: Kustomization
 images:
 - name: controller
   newName: quay.io/medik8s/node-maintenance-operator
-  newTag: v99.9.9
+  newTag: v5.9.0
