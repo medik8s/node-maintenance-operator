@@ -17,7 +17,7 @@ Commands and fields for **NodeMaintenance** day-2 ops. Behaviour details: **`../
 |-------|------|
 | **Health / readiness** | Default probe bind **`:8081`** (`cmd/main.go`). |
 | **Metrics** | **`--metrics-bind-address`** default **`:8443`**; secured (TLS + Kubernetes bearer-token authn/authz via controller-runtime filters) — same pattern as NHC/SNR. |
-| **Webhook** | TLS under **`/apiserver.local.config/certificates`** when OLM injects certs; port **9443** default. On OpenShift, TLS settings (both metrics and webhook) also follow the cluster's **`APIServer`** TLS profile, and the process restarts if that profile changes. |
+| **Webhook** | TLS under **`/apiserver.local.config/certificates`** when OLM injects certs; port **9443** default. On OpenShift each replica watches the cluster TLS profile and adherence settings. New metrics and webhook connections use the effective policy without a process restart. |
 | **Leader election** | **`--leader-elect`** defaults **false** in code; CSV may override. ID **`135b1886.medik8s.io`**. |
 
 ## Prerequisites

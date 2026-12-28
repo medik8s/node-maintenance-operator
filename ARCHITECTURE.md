@@ -28,7 +28,7 @@ Runtime behaviour of **Node Maintenance Operator**: **`NodeMaintenance`** reconc
 ## Operator startup (`cmd/main.go`)
 
 - **Scheme:** core + **`api/v1beta1`** + OpenShift **`config.openshift.io/v1`** (needed to read the cluster's API server TLS profile)
-- **OpenShift TLS profile:** at startup, **`openshifttls.FetchAPIServerTLSProfile`** probes for the OpenShift `APIServer` config; if absent (non-OpenShift, e.g. `NoMatch`/`NotFound`), falls back to default Go TLS settings. When present, the profile's cipher/version settings are applied to **both** the metrics server and the webhook server TLS options, and a **`SecurityProfileWatcher`** runnable is added that **restarts the process** (cancels the manager context) if the profile changes at runtime.
+- **OpenShift TLS profile:** On OpenShift each replica watches the cluster TLS profile and adherence settings. New metrics and webhook connections use the effective policy without a process restart.
 - **Manager:** **Webhook** server (`webhook.NewServer(webhookOpts)`) — cert dir set to **`/apiserver.local.config/certificates`** only when OLM has injected certs there (`configureWebhookOpts`); **HTTP/2** disabled by default (forces `http/1.1`) for CVE mitigation, re-enabled via **`--enable-http2`**.
 - **Leader election:** **`--leader-elect`** (default **false** in source), **`LeaderElectionID`:** **`135b1886.medik8s.io`**
 - **Runnable:** **`leaseManagerInitializer`** calls **`lease.NewManager`** with **`controller.LeaseHolderIdentity`** (**`node-maintenance`**) after start
